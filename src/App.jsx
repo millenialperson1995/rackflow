@@ -2,7 +2,8 @@ import React, { useState, useRef, useEffect, useCallback } from 'react';
 import {
   Server, Trash2, Download, Upload, Cable, Edit3,
   X, AlertTriangle, Move, Unplug, Eye, EyeOff,
-  Filter, Zap, RotateCcw, PlusCircle, CheckCircle2
+  Filter, Zap, RotateCcw, PlusCircle, CheckCircle2,
+  Settings2, FileText
 } from 'lucide-react';
 import {
   STORAGE_KEY, CUSTOM_CATALOG_KEY, BRANDS, CHASSIS_STYLES,
@@ -11,6 +12,8 @@ import {
 import PatchCordGraphic from './components/PatchCordGraphic';
 import RealisticChassis from './components/RealisticChassis';
 import EquipmentModal from './components/EquipmentModal';
+import PortConfigPanel from './components/PortConfigPanel';
+import AsBuiltReport from './components/AsBuiltReport';
 
 export default function App() {
   const loadSavedProject = () => {
@@ -41,13 +44,16 @@ export default function App() {
   const [rackSizeInput, setRackSizeInput] = useState(String(saved.rackSize));
   const [installedItems, setInstalledItems] = useState(saved.installedItems);
   const [cables, setCables] = useState(saved.cables);
+  const [portConfigs, setPortConfigs] = useState(saved.portConfigs || {});
   const [customCatalog, setCustomCatalog] = useState(loadCustomCatalog);
 
+  // Modos: 'rack' (Drag&Drop) | 'cable' (Patching) | 'port' (Config L2/L3) | 'asbuilt' (Relatório)
   const [mode, setMode] = useState('rack');
   const [cableFilter, setCableFilter] = useState('all');
   const [selectedCableType, setSelectedCableType] = useState(CABLE_TYPES[0].id);
   const [cableLabel, setCableLabel] = useState('');
   const [pendingPort, setPendingPort] = useState(null);
+  const [selectedPort, setSelectedPort] = useState(null); // { instanceId, portKey, portLabel }
   const [selectedItemId, setSelectedItemId] = useState(saved.installedItems[1]?.instanceId || null);
   const [statusMessage, setStatusMessage] = useState({ type: '', text: '' });
   const [lastSavedTime, setLastSavedTime] = useState('Auto-save ativo');
@@ -64,14 +70,14 @@ export default function App() {
 
   useEffect(() => {
     try {
-      const payload = { rackName, rackBrand, rackSize, installedItems, cables };
+      const payload = { rackName, rackBrand, rackSize, installedItems, cables, portConfigs };
       localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
       const now = new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
       setLastSavedTime(`Salvo às ${now}`);
     } catch {
       // ignora
     }
-  }, [rackName, rackBrand, rackSize, installedItems, cables]);
+  }, [rackName, rackBrand, rackSize, installedItems, cables, portConfigs]);
 
   useEffect(() => {
     try {
@@ -106,6 +112,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (mode === 'asbuilt') return;
     updatePortCoordinates();
     const timer = setTimeout(updatePortCoordinates, 120);
     window.addEventListener('resize', updatePortCoordinates);
@@ -113,7 +120,7 @@ export default function App() {
       clearTimeout(timer);
       window.removeEventListener('resize', updatePortCoordinates);
     };
-  }, [installedItems, rackSize, cables, cableFilter, updatePortCoordinates]);
+  }, [installedItems, rackSize, cables, cableFilter, mode, updatePortCoordinates]);
 
   const canPlaceAt = (startU, uSize, ignoreInstanceId = null) => {
     const bottomU = startU - uSize + 1;
@@ -160,7 +167,7 @@ export default function App() {
   };
 
   const handleInstalledDragStart = (e, installedItem) => {
-    if (mode === 'cable') {
+    if (mode !== 'rack') {
       e.preventDefault();
       return;
     }
@@ -229,6 +236,7 @@ export default function App() {
     );
     if (selectedItemId === instanceId) setSelectedItemId(null);
     if (pendingPort?.instanceId === instanceId) setPendingPort(null);
+    if (selectedPort?.instanceId === instanceId) setSelectedPort(null);
     showAlert('success', 'Equipamento e cabos vinculados foram removidos.');
   };
 
@@ -240,7 +248,6 @@ export default function App() {
     );
   };
 
-  // Atualiza quantidade de portas RJ45 ou SFP com limpeza segura de cabos excedentes
   const updatePortCount = (portCategory, rawValue) => {
     if (!selectedItemId) return;
     const maxLimit = portCategory === 'rj45' ? 48 : 24;
@@ -255,7 +262,6 @@ export default function App() {
       })
     );
 
-    // Remove cabos que ficaram em portas acima do novo limite
     setCables(prev =>
       prev.filter(cab => {
         const checkEndpoint = (instId, portKey) => {
@@ -273,8 +279,23 @@ export default function App() {
     );
   };
 
+  const handleSavePortConfig = (instanceId, portKey, data) => {
+    setPortConfigs(prev => ({
+      ...prev,
+      [`${instanceId}:${portKey}`]: data
+    }));
+  };
+
+  // Clique em uma porta: comporta-se conforme o modo ativo ('cable' ou 'port'/'rack')
   const handlePortClick = (e, item, portKey, portLabel) => {
     e.stopPropagation();
+    setSelectedItemId(item.instanceId);
+
+    // Se estiver no Modo Configuração de Porta (L2/L3), abre o inspetor lógico da porta
+    if (mode === 'port') {
+      setSelectedPort({ instanceId: item.instanceId, portKey, portLabel });
+      return;
+    }
 
     const existingCable = cables.find(
       c =>
@@ -287,7 +308,8 @@ export default function App() {
         setCables(prev => prev.filter(c => c.id !== existingCable.id));
         showAlert('success', `Cabo desconectado de ${item.label} (${portLabel}).`);
       } else {
-        showAlert('error', `${portLabel} já está ocupada. Ative o modo "Cabeamento" para desconectar.`);
+        // No modo montagem, clicar numa porta abre a configuração lógica dela
+        setSelectedPort({ instanceId: item.instanceId, portKey, portLabel });
       }
       return;
     }
@@ -334,13 +356,15 @@ export default function App() {
     setRackSizeInput(String(INITIAL_STATE.rackSize));
     setInstalledItems(INITIAL_STATE.installedItems);
     setCables(INITIAL_STATE.cables);
+    setPortConfigs({});
     setPendingPort(null);
+    setSelectedPort(null);
     showAlert('success', 'Laboratório restaurado para o padrão.');
   };
 
   const exportProject = () => {
     const payload = JSON.stringify(
-      { rackName, rackBrand, rackSize, installedItems, cables },
+      { rackName, rackBrand, rackSize, installedItems, cables, portConfigs },
       null,
       2
     );
@@ -366,7 +390,9 @@ export default function App() {
           setRackSizeInput(String(data.rackSize));
           setInstalledItems(data.installedItems);
           setCables(Array.isArray(data.cables) ? data.cables : []);
+          setPortConfigs(data.portConfigs || {});
           setPendingPort(null);
+          setSelectedPort(null);
           showAlert('success', 'Projeto importado com sucesso!');
         }
       } catch {
@@ -379,6 +405,27 @@ export default function App() {
   const selectedItem = installedItems.find(i => i.instanceId === selectedItemId) || null;
   const usedUs = installedItems.reduce((sum, i) => sum + i.uSize, 0);
   const totalWatts = installedItems.reduce((sum, i) => sum + (Number(i.watts) || 0), 0);
+
+  // Dados auxiliares para o painel de configuração da porta selecionada
+  const inspectedDevice = selectedPort
+    ? installedItems.find(i => i.instanceId === selectedPort.instanceId)
+    : null;
+  const inspectedCable = selectedPort
+    ? cables.find(
+        c =>
+          (c.fromInstanceId === selectedPort.instanceId && c.fromPort === selectedPort.portKey) ||
+          (c.toInstanceId === selectedPort.instanceId && c.toPort === selectedPort.portKey)
+      )
+    : null;
+  const inspectedPeer = inspectedCable
+    ? installedItems.find(
+        i =>
+          i.instanceId ===
+          (inspectedCable.fromInstanceId === selectedPort.instanceId
+            ? inspectedCable.toInstanceId
+            : inspectedCable.fromInstanceId)
+      )
+    : null;
 
   const visibleCables = cables.filter(cab => {
     if (cableFilter === 'none') return false;
@@ -417,6 +464,8 @@ export default function App() {
             isSelected={item.instanceId === selectedItemId}
             mode={mode}
             cables={cables}
+            portConfigs={portConfigs}
+            selectedPort={selectedPort}
             pendingPort={pendingPort}
             portRefs={portRefs}
             onSelect={setSelectedItemId}
@@ -447,17 +496,14 @@ export default function App() {
                 : 'hover:bg-zinc-900/70'
             }`}
           >
-            {/* Régua de U */}
             <div className="w-11 bg-zinc-900 border-r border-zinc-700 flex items-center justify-center text-[11px] font-mono text-zinc-500 select-none">
               U{currentU}
             </div>
-            {/* Trilho perfurado esquerdo 19" */}
             <div className="w-4 bg-zinc-900/90 border-r border-zinc-800 flex flex-col justify-around items-center py-1">
               <span className="w-1.5 h-1.5 bg-black border border-zinc-700" />
               <span className="w-1.5 h-1.5 bg-black border border-zinc-700" />
               <span className="w-1.5 h-1.5 bg-black border border-zinc-700" />
             </div>
-            {/* Fundo interno do gabinete */}
             <div className="flex-1 px-4 flex items-center justify-between text-xs text-zinc-600 select-none bg-zinc-950/90">
               <span>
                 {highlight === 'valid'
@@ -467,7 +513,6 @@ export default function App() {
                   : `Espaço Livre — U${currentU}`}
               </span>
             </div>
-            {/* Trilho perfurado direito 19" */}
             <div className="w-4 bg-zinc-900/90 border-l border-zinc-800 flex flex-col justify-around items-center py-1">
               <span className="w-1.5 h-1.5 bg-black border border-zinc-700" />
               <span className="w-1.5 h-1.5 bg-black border border-zinc-700" />
@@ -482,9 +527,9 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 p-4 md:p-6 font-sans">
-      {/* Cabeçalho */}
-      <header className="max-w-[1520px] mx-auto mb-5 flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-4">
+    <div className="min-h-screen bg-slate-950 text-slate-100 p-4 md:p-6 font-sans print:bg-white print:p-0">
+      {/* Cabeçalho Principal (Oculto na impressão do As-Built) */}
+      <header className="max-w-[1520px] mx-auto mb-5 flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-4 print:hidden">
         <div className="flex items-center gap-3">
           <div className="p-2.5 bg-sky-600 rounded-xl shadow-lg shadow-sky-600/20">
             <Server size={26} className="text-white" />
@@ -492,8 +537,8 @@ export default function App() {
           <div>
             <h1 className="text-xl font-bold text-white flex items-center gap-2">
               RackFlow Studio
-              <span className="text-[11px] font-mono px-2 py-0.5 bg-emerald-950 text-emerald-300 border border-emerald-700 rounded-full">
-                Realismo Hardware
+              <span className="text-[11px] font-mono px-2 py-0.5 bg-cyan-950 text-cyan-300 border border-cyan-700 rounded-full">
+                Fase 2 • Engenharia L1/L2/L3
               </span>
             </h1>
             <p className="text-xs text-slate-400 flex items-center gap-2">
@@ -502,8 +547,9 @@ export default function App() {
           </div>
         </div>
 
+        {/* Barra de Modos de Operação */}
         <div className="flex flex-wrap items-center gap-2">
-          <div className="bg-slate-900 p-1 rounded-lg border border-slate-700 flex gap-1">
+          <div className="bg-slate-900 p-1 rounded-lg border border-slate-700 flex flex-wrap gap-1">
             <button
               type="button"
               onClick={() => {
@@ -514,7 +560,7 @@ export default function App() {
                 mode === 'rack' ? 'bg-sky-600 text-white' : 'text-slate-400 hover:text-white'
               }`}
             >
-              <Move size={14} /> Montagem (Drag & Drop)
+              <Move size={14} /> 1. Montagem
             </button>
             <button
               type="button"
@@ -523,7 +569,31 @@ export default function App() {
                 mode === 'cable' ? 'bg-amber-600 text-white' : 'text-slate-400 hover:text-white'
               }`}
             >
-              <Cable size={14} /> Cabeamento ({cables.length})
+              <Cable size={14} /> 2. Cabeamento ({cables.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMode('port');
+                setPendingPort(null);
+              }}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition ${
+                mode === 'port' ? 'bg-cyan-600 text-white' : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              <Settings2 size={14} /> 3. Config. Portas (VLAN/IP)
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMode('asbuilt');
+                setPendingPort(null);
+              }}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition ${
+                mode === 'asbuilt' ? 'bg-emerald-600 text-white' : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              <FileText size={14} /> 4. Relatório As-Built / De-Para
             </button>
           </div>
 
@@ -531,10 +601,10 @@ export default function App() {
             onClick={exportProject}
             className="flex items-center gap-1.5 px-3 py-2 bg-slate-800 hover:bg-slate-700 text-xs rounded-lg border border-slate-700"
           >
-            <Download size={14} /> Exportar JSON
+            <Download size={14} /> JSON
           </button>
           <label className="flex items-center gap-1.5 px-3 py-2 bg-slate-800 hover:bg-slate-700 text-xs rounded-lg border border-slate-700 cursor-pointer">
-            <Upload size={14} /> Importar
+            <Upload size={14} /> Abrir
             <input type="file" accept=".json" onChange={importProject} className="hidden" />
           </label>
           <button
@@ -547,7 +617,7 @@ export default function App() {
         </div>
       </header>
 
-      {statusMessage.text && (
+      {statusMessage.text && mode !== 'asbuilt' && (
         <div
           className={`max-w-[1520px] mx-auto mb-4 px-4 py-2.5 rounded-lg border text-xs flex items-center justify-between ${
             statusMessage.type === 'error'
@@ -564,497 +634,539 @@ export default function App() {
         </div>
       )}
 
-      {/* Grid 3 Colunas */}
-      <main className="max-w-[1520px] mx-auto grid grid-cols-1 lg:grid-cols-12 gap-5">
-        {/* COLUNA 1: Patch Cords + Catálogo */}
-        <div className="lg:col-span-3 space-y-4">
-          <div
-            className={`rounded-xl p-4 border transition ${
-              mode === 'cable'
-                ? 'bg-amber-950/30 border-amber-500/70'
-                : 'bg-slate-900 border-slate-800'
-            }`}
-          >
-            <div className="flex items-center justify-between mb-2">
-              <h2 className="text-xs font-bold uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
-                <Cable size={14} /> Patch Cords Reais
-              </h2>
-              {mode !== 'cable' && (
-                <button onClick={() => setMode('cable')} className="text-[10px] text-sky-400 hover:underline">
-                  Ativar modo cabo
-                </button>
+      {/* Visualização 4: Relatório Executivo As-Built & Tabela De-Para */}
+      {mode === 'asbuilt' ? (
+        <AsBuiltReport
+          rackName={rackName}
+          rackBrand={rackBrand}
+          rackSize={rackSize}
+          installedItems={installedItems}
+          cables={cables}
+          portConfigs={portConfigs}
+          onBack={() => setMode('rack')}
+        />
+      ) : (
+        /* Grid 3 Colunas Padrão */
+        <main className="max-w-[1520px] mx-auto grid grid-cols-1 lg:grid-cols-12 gap-5">
+          {/* COLUNA 1: Patch Cords + Catálogo */}
+          <div className="lg:col-span-3 space-y-4">
+            <div
+              className={`rounded-xl p-4 border transition ${
+                mode === 'cable'
+                  ? 'bg-amber-950/30 border-amber-500/70'
+                  : 'bg-slate-900 border-slate-800'
+              }`}
+            >
+              <div className="flex items-center justify-between mb-2">
+                <h2 className="text-xs font-bold uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
+                  <Cable size={14} /> Patch Cords Reais
+                </h2>
+                {mode !== 'cable' && (
+                  <button onClick={() => setMode('cable')} className="text-[10px] text-sky-400 hover:underline">
+                    Ativar cabeamento
+                  </button>
+                )}
+              </div>
+
+              <div className="space-y-1.5 mb-3">
+                {CABLE_TYPES.map(ct => {
+                  const active = selectedCableType === ct.id;
+                  return (
+                    <button
+                      key={ct.id}
+                      type="button"
+                      onClick={() => {
+                        setSelectedCableType(ct.id);
+                        setMode('cable');
+                      }}
+                      className={`w-full p-2 rounded-lg border text-left transition flex items-center justify-between gap-2 ${
+                        active
+                          ? 'bg-slate-800 border-amber-400 ring-1 ring-amber-400/50'
+                          : 'bg-slate-950/80 border-slate-800 hover:border-slate-600'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-white truncate">{ct.name}</div>
+                        <div className="text-[10px] text-slate-400 truncate">{ct.sub}</div>
+                      </div>
+                      <PatchCordGraphic kind={ct.graphic} />
+                    </button>
+                  );
+                })}
+              </div>
+
+              <input
+                type="text"
+                placeholder="Etiqueta / Tag do Cabo (Ex: TRUNK-01)"
+                value={cableLabel}
+                onChange={(e) => setCableLabel(e.target.value)}
+                className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs"
+              />
+
+              {pendingPort && (
+                <div className="mt-2 p-2 rounded bg-sky-950 border border-sky-500 text-xs text-sky-200 flex items-center justify-between">
+                  <span>
+                    Origem: <b>{pendingPort.deviceLabel}</b> [{pendingPort.portLabel}]
+                  </span>
+                  <button onClick={() => setPendingPort(null)} className="text-sky-300 hover:text-white">
+                    <X size={14} />
+                  </button>
+                </div>
               )}
             </div>
 
-            <div className="space-y-1.5 mb-3">
-              {CABLE_TYPES.map(ct => {
-                const active = selectedCableType === ct.id;
-                return (
-                  <button
-                    key={ct.id}
-                    type="button"
-                    onClick={() => {
-                      setSelectedCableType(ct.id);
-                      setMode('cable');
-                    }}
-                    className={`w-full p-2 rounded-lg border text-left transition flex items-center justify-between gap-2 ${
-                      active
-                        ? 'bg-slate-800 border-amber-400 ring-1 ring-amber-400/50'
-                        : 'bg-slate-950/80 border-slate-800 hover:border-slate-600'
-                    }`}
-                  >
-                    <div className="min-w-0">
-                      <div className="text-xs font-bold text-white truncate">{ct.name}</div>
-                      <div className="text-[10px] text-slate-400 truncate">{ct.sub}</div>
-                    </div>
-                    <PatchCordGraphic kind={ct.graphic} />
-                  </button>
-                );
-              })}
-            </div>
-
-            <input
-              type="text"
-              placeholder="Etiqueta / VLAN (Ex: VLAN 100)"
-              value={cableLabel}
-              onChange={(e) => setCableLabel(e.target.value)}
-              className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs"
-            />
-
-            {pendingPort && (
-              <div className="mt-2 p-2 rounded bg-sky-950 border border-sky-500 text-xs text-sky-200 flex items-center justify-between">
-                <span>
-                  Origem: <b>{pendingPort.deviceLabel}</b> [{pendingPort.portLabel}]
-                </span>
-                <button onClick={() => setPendingPort(null)} className="text-sky-300 hover:text-white">
-                  <X size={14} />
-                </button>
-              </div>
-            )}
-          </div>
-
-          <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 shadow-xl">
-            <div className="flex items-center justify-between mb-2">
-              <h2 className="text-xs font-bold uppercase tracking-wider text-slate-400">
-                Catálogo de Hardware
-              </h2>
-              <button
-                type="button"
-                onClick={() => setShowCreatorModal(true)}
-                className="flex items-center gap-1 px-2 py-1 bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-medium rounded-md transition"
-              >
-                <PlusCircle size={13} /> Criar Novo
-              </button>
-            </div>
-
-            <div className="space-y-2 max-h-[420px] overflow-y-auto pr-1">
-              {fullCatalog.map(eq => {
-                const st = CHASSIS_STYLES.find(s => s.id === eq.styleId) || CHASSIS_STYLES[1];
-                return (
-                  <div
-                    key={eq.id}
-                    draggable
-                    onDragStart={(e) => handleCatalogDragStart(e, eq)}
-                    onDragEnd={() => {
-                      setDragData(null);
-                      setHoverU(null);
-                    }}
-                    className={`p-2.5 rounded-lg bg-gradient-to-r ${st.bg} border-l-4 ${st.accent} border border-slate-700/60 cursor-grab active:cursor-grabbing hover:brightness-110 transition flex items-center justify-between gap-2`}
-                  >
-                    <div className="min-w-0">
-                      <div className={`text-xs font-bold truncate flex items-center gap-1.5 ${st.text}`}>
-                        {eq.category}
-                      </div>
-                      <div className={`text-[10px] truncate ${st.subtext}`}>
-                        {eq.defaultBrand} • {eq.rj45Ports ?? 0} RJ45 / {eq.sfpPorts ?? 0} SFP
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-black/70 text-white">
-                        {eq.uSize}U
-                      </span>
-                      {eq.isCustom && (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setCustomCatalog(prev => prev.filter(c => c.id !== eq.id));
-                          }}
-                          className="p-1 text-slate-400 hover:text-red-400"
-                          title="Excluir do catálogo"
-                        >
-                          <Trash2 size={12} />
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        </div>
-
-        {/* COLUNA 2: Rack Central Realista */}
-        <div className="lg:col-span-6 space-y-3">
-          <div className="bg-slate-900 border border-slate-800 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
-            <span className="text-xs text-slate-400 flex items-center gap-1.5 font-medium">
-              <Filter size={14} className="text-sky-400" /> Cabos Visíveis:
-            </span>
-            <div className="flex gap-1.5">
-              <button
-                type="button"
-                onClick={() => setCableFilter('all')}
-                className={`px-2.5 py-1 rounded text-xs transition flex items-center gap-1 ${
-                  cableFilter === 'all'
-                    ? 'bg-sky-600 text-white'
-                    : 'bg-slate-950 text-slate-400 hover:text-white border border-slate-800'
-                }`}
-              >
-                <Eye size={13} /> Todos ({cables.length})
-              </button>
-              <button
-                type="button"
-                onClick={() => setCableFilter('selected')}
-                className={`px-2.5 py-1 rounded text-xs transition ${
-                  cableFilter === 'selected'
-                    ? 'bg-sky-600 text-white'
-                    : 'bg-slate-950 text-slate-400 hover:text-white border border-slate-800'
-                }`}
-              >
-                Só do Selecionado
-              </button>
-              <button
-                type="button"
-                onClick={() => setCableFilter('none')}
-                className={`px-2.5 py-1 rounded text-xs transition flex items-center gap-1 ${
-                  cableFilter === 'none'
-                    ? 'bg-sky-600 text-white'
-                    : 'bg-slate-950 text-slate-400 hover:text-white border border-slate-800'
-                }`}
-              >
-                <EyeOff size={13} /> Ocultar
-              </button>
-            </div>
-          </div>
-
-          <div
-            ref={rackContainerRef}
-            className="relative bg-zinc-900 border-4 border-zinc-800 rounded-xl overflow-hidden shadow-2xl"
-          >
-            <div className="bg-zinc-800 px-4 py-3 flex items-center justify-between border-b border-zinc-700">
-              <div>
-                <span className="font-bold text-sm text-white block">{rackName}</span>
-                <span className="text-[11px] text-zinc-400">Gabinete: {rackBrand}</span>
-              </div>
-              <div className="flex items-center gap-4 text-right font-mono text-xs">
-                <div>
-                  <span className="text-amber-400 font-bold flex items-center justify-end gap-1">
-                    <Zap size={13} /> {totalWatts}W
-                  </span>
-                  <span className="block text-[10px] text-zinc-400">Carga Elétrica</span>
-                </div>
-                <div>
-                  <span className="text-sky-400 font-bold">{rackSize}U</span>
-                  <span className="block text-[11px] text-emerald-400">
-                    {usedUs}U usados / {rackSize - usedUs}U livres
-                  </span>
-                </div>
-              </div>
-            </div>
-
-            <div className="bg-zinc-950 relative">{renderRackSlots()}</div>
-
-            <svg className="absolute inset-0 w-full h-full pointer-events-none z-20">
-              {visibleCables.map(cable => {
-                const start = portCoords[`${cable.fromInstanceId}:${cable.fromPort}`];
-                const end = portCoords[`${cable.toInstanceId}:${cable.toPort}`];
-                if (!start || !end) return null;
-
-                const style =
-                  CABLE_TYPES.find(ct => ct.id === cable.cableTypeId) || CABLE_TYPES[0];
-                const curveOffset = Math.max(40, Math.abs(end.y - start.y) * 0.42);
-                const pathD = `M ${start.x} ${start.y} C ${start.x + curveOffset} ${
-                  start.y + 18
-                }, ${end.x + curveOffset} ${end.y + 18}, ${end.x} ${end.y}`;
-
-                return (
-                  <g key={cable.id}>
-                    <path d={pathD} fill="none" stroke="#000000" strokeWidth="5" strokeOpacity="0.65" />
-                    <path
-                      d={pathD}
-                      fill="none"
-                      stroke={style.stroke}
-                      strokeWidth="2.5"
-                      strokeDasharray={style.dash}
-                      strokeLinecap="round"
-                    />
-                    <circle cx={start.x} cy={start.y} r="3.5" fill={style.stroke} />
-                    <circle cx={end.x} cy={end.y} r="3.5" fill={style.stroke} />
-                  </g>
-                );
-              })}
-            </svg>
-
-            <div className="bg-zinc-800 h-4 border-t border-zinc-700" />
-          </div>
-        </div>
-
-        {/* COLUNA 3: Configuração do Rack + Inspetor com Controle de Portas */}
-        <div className="lg:col-span-3 space-y-4">
-          <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3">
-            <h2 className="text-xs font-bold uppercase tracking-wider text-slate-400">
-              Configuração do Rack
-            </h2>
-
-            <div className="grid grid-cols-2 gap-2">
-              <div>
-                <label className="block text-[11px] text-slate-400 mb-1">Nome do Rack</label>
-                <input
-                  type="text"
-                  value={rackName}
-                  onChange={(e) => setRackName(e.target.value)}
-                  className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] text-slate-400 mb-1">Marca Gabinete</label>
-                <input
-                  type="text"
-                  value={rackBrand}
-                  onChange={(e) => setRackBrand(e.target.value)}
-                  className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs"
-                />
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-[11px] text-slate-400 mb-1">Tamanho em Us (4 a 60U)</label>
-              <div className="flex gap-2">
-                <input
-                  type="number"
-                  min="4"
-                  max="60"
-                  value={rackSizeInput}
-                  onChange={(e) => setRackSizeInput(e.target.value)}
-                  onKeyDown={(e) => e.key === 'Enter' && applyRackSize()}
-                  className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono"
-                />
+            <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 shadow-xl">
+              <div className="flex items-center justify-between mb-2">
+                <h2 className="text-xs font-bold uppercase tracking-wider text-slate-400">
+                  Catálogo de Hardware
+                </h2>
                 <button
                   type="button"
-                  onClick={applyRackSize}
-                  className="px-3 py-1.5 bg-sky-600 hover:bg-sky-500 text-xs font-medium rounded-lg"
+                  onClick={() => setShowCreatorModal(true)}
+                  className="flex items-center gap-1 px-2 py-1 bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-medium rounded-md transition"
                 >
-                  Aplicar
+                  <PlusCircle size={13} /> Criar Novo
                 </button>
               </div>
-            </div>
-          </div>
 
-          {/* Inspetor Completo do Equipamento Selecionado */}
-          <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3">
-            <h2 className="text-xs font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
-              <Edit3 size={14} /> Editar Equipamento
-            </h2>
-
-            {selectedItem ? (
-              <div className="space-y-2.5">
-                <div>
-                  <label className="block text-[11px] text-slate-400 mb-1">Hostname / Identificação</label>
-                  <input
-                    type="text"
-                    value={selectedItem.label}
-                    onChange={(e) => updateSelectedItem('label', e.target.value)}
-                    className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-white"
-                  />
-                </div>
-
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <label className="block text-[11px] text-slate-400 mb-1">Marca</label>
-                    <select
-                      value={selectedItem.brand}
-                      onChange={(e) => updateSelectedItem('brand', e.target.value)}
-                      className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-xs"
-                    >
-                      {BRANDS.map(b => (
-                        <option key={b} value={b}>{b}</option>
-                      ))}
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-[11px] text-slate-400 mb-1">Modelo</label>
-                    <input
-                      type="text"
-                      value={selectedItem.model}
-                      onChange={(e) => updateSelectedItem('model', e.target.value)}
-                      className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs"
-                    />
-                  </div>
-                </div>
-
-                {/* Controle Dinâmico de Portas RJ45 e SFP */}
-                <div className="p-2.5 rounded-lg bg-slate-950 border border-slate-800 space-y-2.5">
-                  <span className="text-[11px] font-bold text-sky-400 block">
-                    Configuração Física de Portas
-                  </span>
-
-                  <div>
-                    <div className="flex justify-between text-[11px] text-slate-300 mb-1">
-                      <span>Portas RJ45 (Ethernet):</span>
-                      <span className="font-mono font-bold text-white">{selectedItem.rj45Ports ?? 0}</span>
-                    </div>
-                    <div className="flex gap-1">
-                      {[0, 8, 16, 24, 48].map(n => (
-                        <button
-                          key={n}
-                          type="button"
-                          onClick={() => updatePortCount('rj45', n)}
-                          className={`flex-1 py-1 text-[10px] font-mono rounded border ${
-                            (selectedItem.rj45Ports ?? 0) === n
-                              ? 'bg-sky-600 border-sky-400 text-white'
-                              : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-white'
-                          }`}
-                        >
-                          {n}
-                        </button>
-                      ))}
-                      <input
-                        type="number"
-                        min="0"
-                        max="48"
-                        value={selectedItem.rj45Ports ?? 0}
-                        onChange={(e) => updatePortCount('rj45', e.target.value)}
-                        className="w-12 bg-slate-900 border border-slate-700 rounded px-1.5 text-[11px] font-mono text-center"
-                      />
-                    </div>
-                  </div>
-
-                  <div>
-                    <div className="flex justify-between text-[11px] text-slate-300 mb-1">
-                      <span>Portas SFP / SFP+ / PON:</span>
-                      <span className="font-mono font-bold text-amber-300">{selectedItem.sfpPorts ?? 0}</span>
-                    </div>
-                    <div className="flex gap-1">
-                      {[0, 2, 4, 8, 16].map(n => (
-                        <button
-                          key={n}
-                          type="button"
-                          onClick={() => updatePortCount('sfp', n)}
-                          className={`flex-1 py-1 text-[10px] font-mono rounded border ${
-                            (selectedItem.sfpPorts ?? 0) === n
-                              ? 'bg-amber-600 border-amber-400 text-white'
-                              : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-white'
-                          }`}
-                        >
-                          {n}
-                        </button>
-                      ))}
-                      <input
-                        type="number"
-                        min="0"
-                        max="24"
-                        value={selectedItem.sfpPorts ?? 0}
-                        onChange={(e) => updatePortCount('sfp', e.target.value)}
-                        className="w-12 bg-slate-900 border border-slate-700 rounded px-1.5 text-[11px] font-mono text-center"
-                      />
-                    </div>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <label className="block text-[11px] text-slate-400 mb-1">IP de Gerência</label>
-                    <input
-                      type="text"
-                      placeholder="10.0.0.1"
-                      value={selectedItem.ip}
-                      onChange={(e) => updateSelectedItem('ip', e.target.value)}
-                      className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] text-slate-400 mb-1">Consumo (Watts)</label>
-                    <input
-                      type="number"
-                      min="0"
-                      value={selectedItem.watts ?? 0}
-                      onChange={(e) => updateSelectedItem('watts', parseInt(e.target.value, 10) || 0)}
-                      className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono"
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-[11px] text-slate-400 mb-1">Chassi / Visual</label>
-                  <select
-                    value={selectedItem.styleId || 'cisco-dark'}
-                    onChange={(e) => updateSelectedItem('styleId', e.target.value)}
-                    className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs"
-                  >
-                    {CHASSIS_STYLES.map(s => (
-                      <option key={s.id} value={s.id}>{s.name}</option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-            ) : (
-              <p className="text-xs text-slate-500">
-                Clique em qualquer equipamento no rack para editar portas RJ45/SFP, marca, modelo e IP.
-              </p>
-            )}
-          </div>
-
-          {/* Enlaces Conectados */}
-          <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-2">
-            <h2 className="text-xs font-bold uppercase tracking-wider text-slate-400 flex items-center justify-between">
-              <span>Enlaces Conectados</span>
-              <span className="font-mono text-sky-400">{cables.length}</span>
-            </h2>
-
-            {cables.length === 0 ? (
-              <p className="text-[11px] text-slate-500">Nenhum cabo conectado.</p>
-            ) : (
-              <div className="space-y-1.5 max-h-40 overflow-y-auto pr-1">
-                {cables.map(cab => {
-                  const devA = installedItems.find(i => i.instanceId === cab.fromInstanceId);
-                  const devB = installedItems.find(i => i.instanceId === cab.toInstanceId);
-                  const style = CABLE_TYPES.find(ct => ct.id === cab.cableTypeId);
-
+              <div className="space-y-2 max-h-[420px] overflow-y-auto pr-1">
+                {fullCatalog.map(eq => {
+                  const st = CHASSIS_STYLES.find(s => s.id === eq.styleId) || CHASSIS_STYLES[1];
                   return (
                     <div
-                      key={cab.id}
-                      className="p-2 rounded bg-slate-950 border border-slate-800 text-[11px] flex items-center justify-between gap-2"
+                      key={eq.id}
+                      draggable
+                      onDragStart={(e) => handleCatalogDragStart(e, eq)}
+                      onDragEnd={() => {
+                        setDragData(null);
+                        setHoverU(null);
+                      }}
+                      className={`p-2.5 rounded-lg bg-gradient-to-r ${st.bg} border-l-4 ${st.accent} border border-slate-700/60 cursor-grab active:cursor-grabbing hover:brightness-110 transition flex items-center justify-between gap-2`}
                     >
-                      <div className="truncate">
-                        <div className="flex items-center gap-1.5">
-                          <span
-                            className="w-2.5 h-2.5 rounded-full shrink-0"
-                            style={{ backgroundColor: style?.stroke }}
-                          />
-                          <span className="font-semibold text-slate-200 truncate">
-                            {devA?.label} [{cab.fromPort.toUpperCase()}] ↔ {devB?.label} [{cab.toPort.toUpperCase()}]
-                          </span>
+                      <div className="min-w-0">
+                        <div className={`text-xs font-bold truncate flex items-center gap-1.5 ${st.text}`}>
+                          {eq.category}
                         </div>
-                        {cab.label && (
-                          <span className="text-[10px] text-slate-400 ml-4 block">{cab.label}</span>
+                        <div className={`text-[10px] truncate ${st.subtext}`}>
+                          {eq.defaultBrand} • {eq.rj45Ports ?? 0} RJ45 / {eq.sfpPorts ?? 0} SFP
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-black/70 text-white">
+                          {eq.uSize}U
+                        </span>
+                        {eq.isCustom && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setCustomCatalog(prev => prev.filter(c => c.id !== eq.id));
+                            }}
+                            className="p-1 text-slate-400 hover:text-red-400"
+                            title="Excluir do catálogo"
+                          >
+                            <Trash2 size={12} />
+                          </button>
                         )}
                       </div>
-                      <button
-                        onClick={() => setCables(prev => prev.filter(c => c.id !== cab.id))}
-                        className="text-slate-500 hover:text-red-400 shrink-0"
-                        title="Desconectar cabo"
-                      >
-                        <Unplug size={13} />
-                      </button>
                     </div>
                   );
                 })}
               </div>
-            )}
+            </div>
           </div>
-        </div>
-      </main>
+
+          {/* COLUNA 2: Rack Central Realista */}
+          <div className="lg:col-span-6 space-y-3">
+            <div className="bg-slate-900 border border-slate-800 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs text-slate-400 flex items-center gap-1.5 font-medium">
+                <Filter size={14} className="text-sky-400" /> Cabos Visíveis:
+              </span>
+              <div className="flex gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setCableFilter('all')}
+                  className={`px-2.5 py-1 rounded text-xs transition flex items-center gap-1 ${
+                    cableFilter === 'all'
+                      ? 'bg-sky-600 text-white'
+                      : 'bg-slate-950 text-slate-400 hover:text-white border border-slate-800'
+                  }`}
+                >
+                  <Eye size={13} /> Todos ({cables.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCableFilter('selected')}
+                  className={`px-2.5 py-1 rounded text-xs transition ${
+                    cableFilter === 'selected'
+                      ? 'bg-sky-600 text-white'
+                      : 'bg-slate-950 text-slate-400 hover:text-white border border-slate-800'
+                  }`}
+                >
+                  Só do Selecionado
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCableFilter('none')}
+                  className={`px-2.5 py-1 rounded text-xs transition flex items-center gap-1 ${
+                    cableFilter === 'none'
+                      ? 'bg-sky-600 text-white'
+                      : 'bg-slate-950 text-slate-400 hover:text-white border border-slate-800'
+                  }`}
+                >
+                  <EyeOff size={13} /> Ocultar
+                </button>
+              </div>
+            </div>
+
+            {mode === 'port' && (
+              <div className="bg-cyan-950/60 border border-cyan-500/50 rounded-lg px-3 py-2 text-xs text-cyan-200 flex items-center justify-between">
+                <span>
+                  <b>Modo Configuração Lógica Ativo:</b> Clique em qualquer porta (RJ45 ou SFP) no rack para definir VLANs, IP e Descrição.
+                </span>
+              </div>
+            )}
+
+            <div
+              ref={rackContainerRef}
+              className="relative bg-zinc-900 border-4 border-zinc-800 rounded-xl overflow-hidden shadow-2xl"
+            >
+              <div className="bg-zinc-800 px-4 py-3 flex items-center justify-between border-b border-zinc-700">
+                <div>
+                  <span className="font-bold text-sm text-white block">{rackName}</span>
+                  <span className="text-[11px] text-zinc-400">Gabinete: {rackBrand}</span>
+                </div>
+                <div className="flex items-center gap-4 text-right font-mono text-xs">
+                  <div>
+                    <span className="text-amber-400 font-bold flex items-center justify-end gap-1">
+                      <Zap size={13} /> {totalWatts}W
+                    </span>
+                    <span className="block text-[10px] text-zinc-400">
+                      ~{Math.round(totalWatts * 3.412)} BTU/h
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-sky-400 font-bold">{rackSize}U</span>
+                    <span className="block text-[11px] text-emerald-400">
+                      {usedUs}U usados / {rackSize - usedUs}U livres
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="bg-zinc-950 relative">{renderRackSlots()}</div>
+
+              <svg className="absolute inset-0 w-full h-full pointer-events-none z-20">
+                {visibleCables.map(cable => {
+                  const start = portCoords[`${cable.fromInstanceId}:${cable.fromPort}`];
+                  const end = portCoords[`${cable.toInstanceId}:${cable.toPort}`];
+                  if (!start || !end) return null;
+
+                  const style =
+                    CABLE_TYPES.find(ct => ct.id === cable.cableTypeId) || CABLE_TYPES[0];
+                  const curveOffset = Math.max(40, Math.abs(end.y - start.y) * 0.42);
+                  const pathD = `M ${start.x} ${start.y} C ${start.x + curveOffset} ${
+                    start.y + 18
+                  }, ${end.x + curveOffset} ${end.y + 18}, ${end.x} ${end.y}`;
+
+                  return (
+                    <g key={cable.id}>
+                      <path d={pathD} fill="none" stroke="#000000" strokeWidth="5" strokeOpacity="0.65" />
+                      <path
+                        d={pathD}
+                        fill="none"
+                        stroke={style.stroke}
+                        strokeWidth="2.5"
+                        strokeDasharray={style.dash}
+                        strokeLinecap="round"
+                      />
+                      <circle cx={start.x} cy={start.y} r="3.5" fill={style.stroke} />
+                      <circle cx={end.x} cy={end.y} r="3.5" fill={style.stroke} />
+                    </g>
+                  );
+                })}
+              </svg>
+
+              <div className="bg-zinc-800 h-4 border-t border-zinc-700" />
+            </div>
+          </div>
+
+          {/* COLUNA 3: Inspetor de Porta L2/L3 + Configuração do Rack + Editar Equipamento */}
+          <div className="lg:col-span-3 space-y-4">
+            {/* Painel de Configuração Lógica da Porta (Aparece ao selecionar uma porta) */}
+            {selectedPort && inspectedDevice && (
+              <PortConfigPanel
+                device={inspectedDevice}
+                portKey={selectedPort.portKey}
+                portLabel={selectedPort.portLabel}
+                portConfig={portConfigs[`${selectedPort.instanceId}:${selectedPort.portKey}`]}
+                connectedCable={inspectedCable}
+                peerDevice={inspectedPeer}
+                onSaveConfig={handleSavePortConfig}
+                onDisconnectCable={(cabId) => {
+                  setCables(prev => prev.filter(c => c.id !== cabId));
+                  showAlert('success', 'Cabo desconectado.');
+                }}
+                onClose={() => setSelectedPort(null)}
+              />
+            )}
+
+            {/* Configuração do Rack */}
+            <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3">
+              <h2 className="text-xs font-bold uppercase tracking-wider text-slate-400">
+                Configuração do Rack
+              </h2>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-[11px] text-slate-400 mb-1">Nome do Rack</label>
+                  <input
+                    type="text"
+                    value={rackName}
+                    onChange={(e) => setRackName(e.target.value)}
+                    className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-slate-400 mb-1">Marca Gabinete</label>
+                  <input
+                    type="text"
+                    value={rackBrand}
+                    onChange={(e) => setRackBrand(e.target.value)}
+                    className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] text-slate-400 mb-1">Tamanho em Us (4 a 60U)</label>
+                <div className="flex gap-2">
+                  <input
+                    type="number"
+                    min="4"
+                    max="60"
+                    value={rackSizeInput}
+                    onChange={(e) => setRackSizeInput(e.target.value)}
+                    onKeyDown={(e) => e.key === 'Enter' && applyRackSize()}
+                    className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono"
+                  />
+                  <button
+                    type="button"
+                    onClick={applyRackSize}
+                    className="px-3 py-1.5 bg-sky-600 hover:bg-sky-500 text-xs font-medium rounded-lg"
+                  >
+                    Aplicar
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Inspetor do Equipamento Selecionado */}
+            <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3">
+              <h2 className="text-xs font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+                <Edit3 size={14} /> Editar Equipamento
+              </h2>
+
+              {selectedItem ? (
+                <div className="space-y-2.5">
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">Hostname / Identificação</label>
+                    <input
+                      type="text"
+                      value={selectedItem.label}
+                      onChange={(e) => updateSelectedItem('label', e.target.value)}
+                      className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-white"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[11px] text-slate-400 mb-1">Marca</label>
+                      <select
+                        value={selectedItem.brand}
+                        onChange={(e) => updateSelectedItem('brand', e.target.value)}
+                        className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-xs"
+                      >
+                        {BRANDS.map(b => (
+                          <option key={b} value={b}>{b}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-slate-400 mb-1">Modelo</label>
+                      <input
+                        type="text"
+                        value={selectedItem.model}
+                        onChange={(e) => updateSelectedItem('model', e.target.value)}
+                        className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Controle Dinâmico de Portas RJ45 e SFP */}
+                  <div className="p-2.5 rounded-lg bg-slate-950 border border-slate-800 space-y-2.5">
+                    <span className="text-[11px] font-bold text-sky-400 block">
+                      Quantidade de Portas Físicas
+                    </span>
+
+                    <div>
+                      <div className="flex justify-between text-[11px] text-slate-300 mb-1">
+                        <span>Portas RJ45:</span>
+                        <span className="font-mono font-bold text-white">{selectedItem.rj45Ports ?? 0}</span>
+                      </div>
+                      <div className="flex gap-1">
+                        {[0, 8, 16, 24, 48].map(n => (
+                          <button
+                            key={n}
+                            type="button"
+                            onClick={() => updatePortCount('rj45', n)}
+                            className={`flex-1 py-1 text-[10px] font-mono rounded border ${
+                              (selectedItem.rj45Ports ?? 0) === n
+                                ? 'bg-sky-600 border-sky-400 text-white'
+                                : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-white'
+                            }`}
+                          >
+                            {n}
+                          </button>
+                        ))}
+                        <input
+                          type="number"
+                          min="0"
+                          max="48"
+                          value={selectedItem.rj45Ports ?? 0}
+                          onChange={(e) => updatePortCount('rj45', e.target.value)}
+                          className="w-12 bg-slate-900 border border-slate-700 rounded px-1.5 text-[11px] font-mono text-center"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <div className="flex justify-between text-[11px] text-slate-300 mb-1">
+                        <span>Portas SFP / PON:</span>
+                        <span className="font-mono font-bold text-amber-300">{selectedItem.sfpPorts ?? 0}</span>
+                      </div>
+                      <div className="flex gap-1">
+                        {[0, 2, 4, 8, 16].map(n => (
+                          <button
+                            key={n}
+                            type="button"
+                            onClick={() => updatePortCount('sfp', n)}
+                            className={`flex-1 py-1 text-[10px] font-mono rounded border ${
+                              (selectedItem.sfpPorts ?? 0) === n
+                                ? 'bg-amber-600 border-amber-400 text-white'
+                                : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-white'
+                            }`}
+                          >
+                            {n}
+                          </button>
+                        ))}
+                        <input
+                          type="number"
+                          min="0"
+                          max="24"
+                          value={selectedItem.sfpPorts ?? 0}
+                          onChange={(e) => updatePortCount('sfp', e.target.value)}
+                          className="w-12 bg-slate-900 border border-slate-700 rounded px-1.5 text-[11px] font-mono text-center"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[11px] text-slate-400 mb-1">IP de Gerência</label>
+                      <input
+                        type="text"
+                        placeholder="10.0.0.1"
+                        value={selectedItem.ip}
+                        onChange={(e) => updateSelectedItem('ip', e.target.value)}
+                        className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-slate-400 mb-1">Consumo (Watts)</label>
+                      <input
+                        type="number"
+                        min="0"
+                        value={selectedItem.watts ?? 0}
+                        onChange={(e) => updateSelectedItem('watts', parseInt(e.target.value, 10) || 0)}
+                        className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">Chassi / Visual</label>
+                    <select
+                      value={selectedItem.styleId || 'cisco-dark'}
+                      onChange={(e) => updateSelectedItem('styleId', e.target.value)}
+                      className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs"
+                    >
+                      {CHASSIS_STYLES.map(s => (
+                        <option key={s.id} value={s.id}>{s.name}</option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              ) : (
+                <p className="text-xs text-slate-500">
+                  Clique em qualquer equipamento no rack para editar portas RJ45/SFP, marca, modelo e IP.
+                </p>
+              )}
+            </div>
+
+            {/* Enlaces Conectados */}
+            <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-2">
+              <h2 className="text-xs font-bold uppercase tracking-wider text-slate-400 flex items-center justify-between">
+                <span>Enlaces Conectados</span>
+                <span className="font-mono text-sky-400">{cables.length}</span>
+              </h2>
+
+              {cables.length === 0 ? (
+                <p className="text-[11px] text-slate-500">Nenhum cabo conectado.</p>
+              ) : (
+                <div className="space-y-1.5 max-h-40 overflow-y-auto pr-1">
+                  {cables.map(cab => {
+                    const devA = installedItems.find(i => i.instanceId === cab.fromInstanceId);
+                    const devB = installedItems.find(i => i.instanceId === cab.toInstanceId);
+                    const style = CABLE_TYPES.find(ct => ct.id === cab.cableTypeId);
+
+                    return (
+                      <div
+                        key={cab.id}
+                        className="p-2 rounded bg-slate-950 border border-slate-800 text-[11px] flex items-center justify-between gap-2"
+                      >
+                        <div className="truncate">
+                          <div className="flex items-center gap-1.5">
+                            <span
+                              className="w-2.5 h-2.5 rounded-full shrink-0"
+                              style={{ backgroundColor: style?.stroke }}
+                            />
+                            <span className="font-semibold text-slate-200 truncate">
+                              {devA?.label} [{cab.fromPort.toUpperCase()}] ↔ {devB?.label} [{cab.toPort.toUpperCase()}]
+                            </span>
+                          </div>
+                          {cab.label && (
+                            <span className="text-[10px] text-slate-400 ml-4 block">{cab.label}</span>
+                          )}
+                        </div>
+                        <button
+                          onClick={() => setCables(prev => prev.filter(c => c.id !== cab.id))}
+                          className="text-slate-500 hover:text-red-400 shrink-0"
+                          title="Desconectar cabo"
+                        >
+                          <Unplug size={13} />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        </main>
+      )}
 
       <EquipmentModal
         isOpen={showCreatorModal}

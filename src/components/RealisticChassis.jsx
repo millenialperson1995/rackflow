@@ -8,6 +8,8 @@ export default function RealisticChassis({
   isSelected,
   mode,
   cables,
+  portConfigs = {},
+  selectedPort,
   pendingPort,
   portRefs,
   onSelect,
@@ -21,12 +23,12 @@ export default function RealisticChassis({
   const rj45Count = item.rj45Ports ?? 0;
   const sfpCount = item.sfpPorts ?? 0;
 
-  // Renderiza uma porta RJ45 realista com trava superior e LED de link
   const renderRj45Jack = (idx) => {
     const portNum = idx + 1;
     const portKey = `rj45-${portNum}`;
     const label = `RJ45-${portNum}`;
     const refKey = `${item.instanceId}:${portKey}`;
+    const logicCfg = portConfigs[refKey];
 
     const connectedCable = cables.find(
       c =>
@@ -35,6 +37,8 @@ export default function RealisticChassis({
     );
     const isPending =
       pendingPort?.instanceId === item.instanceId && pendingPort?.portKey === portKey;
+    const isPortInspected =
+      selectedPort?.instanceId === item.instanceId && selectedPort?.portKey === portKey;
     const cableStyle = connectedCable
       ? CABLE_TYPES.find(ct => ct.id === connectedCable.cableTypeId)
       : null;
@@ -48,27 +52,33 @@ export default function RealisticChassis({
         }}
         onClick={(e) => onPortClick(e, item, portKey, label)}
         title={
-          connectedCable
-            ? `${label} [CONECTADA] - Clique no modo cabeamento para desligar`
-            : `${label} (Livre) - Clique para conectar`
+          logicCfg
+            ? `${label} [${logicCfg.portMode.toUpperCase()}${logicCfg.vlans ? ` • VLAN ${logicCfg.vlans}` : ''}]`
+            : connectedCable
+            ? `${label} [CONECTADA]`
+            : `${label} (Livre)`
         }
         className={`group relative w-4 h-4 rounded-[2px] flex flex-col items-center justify-between p-[1.5px] border transition-transform hover:scale-125 hover:z-30 ${
           isPending
             ? 'bg-sky-400 border-white ring-2 ring-sky-300 animate-bounce'
+            : isPortInspected
+            ? 'bg-cyan-950 border-cyan-300 ring-2 ring-cyan-400 scale-110 z-20'
             : 'bg-zinc-950 border-zinc-600 hover:border-sky-400'
         }`}
       >
-        {/* LED superior direito da porta */}
         <div className="w-full flex justify-between items-center px-[1px]">
           <span className="text-[6px] leading-none font-mono text-zinc-400">{portNum}</span>
           <span
             className={`w-1 h-1 rounded-full ${
-              connectedCable ? 'bg-emerald-400 shadow-[0_0_4px_#34d399]' : 'bg-zinc-800'
+              connectedCable
+                ? 'bg-emerald-400 shadow-[0_0_4px_#34d399]'
+                : logicCfg
+                ? 'bg-cyan-400'
+                : 'bg-zinc-800'
             }`}
           />
         </div>
 
-        {/* Cavidade RJ45 / Plugue conectado */}
         {connectedCable && cableStyle ? (
           <div
             style={{ backgroundColor: cableStyle.stroke }}
@@ -85,12 +95,12 @@ export default function RealisticChassis({
     );
   };
 
-  // Renderiza uma gaiola metálica SFP / SFP+ / PON realista
   const renderSfpCage = (idx) => {
     const portNum = idx + 1;
     const portKey = `sfp-${portNum}`;
     const label = `SFP-${portNum}`;
     const refKey = `${item.instanceId}:${portKey}`;
+    const logicCfg = portConfigs[refKey];
 
     const connectedCable = cables.find(
       c =>
@@ -99,6 +109,8 @@ export default function RealisticChassis({
     );
     const isPending =
       pendingPort?.instanceId === item.instanceId && pendingPort?.portKey === portKey;
+    const isPortInspected =
+      selectedPort?.instanceId === item.instanceId && selectedPort?.portKey === portKey;
     const cableStyle = connectedCable
       ? CABLE_TYPES.find(ct => ct.id === connectedCable.cableTypeId)
       : null;
@@ -112,19 +124,26 @@ export default function RealisticChassis({
         }}
         onClick={(e) => onPortClick(e, item, portKey, label)}
         title={
-          connectedCable
-            ? `${label} [MÓDULO CONECTADO] - Clique no modo cabeamento para desligar`
-            : `${label} (Gaiola SFP/PON Livre) - Clique para conectar`
+          logicCfg
+            ? `${label} [${logicCfg.portMode.toUpperCase()}${logicCfg.vlans ? ` • VLAN ${logicCfg.vlans}` : ''}]`
+            : connectedCable
+            ? `${label} [CONECTADA]`
+            : `${label} (Gaiola SFP/PON Livre)`
         }
         className={`relative w-4 h-4 rounded-[2px] flex flex-col items-center justify-between p-[1.5px] border transition-transform hover:scale-125 hover:z-30 ${
           isPending
             ? 'bg-amber-400 border-white ring-2 ring-amber-300 animate-bounce'
+            : isPortInspected
+            ? 'bg-cyan-200 border-cyan-400 ring-2 ring-cyan-400 scale-110 z-20'
             : 'bg-zinc-400 border-zinc-200 shadow-inner'
         }`}
       >
-        <span className="text-[6px] leading-none font-mono font-bold text-zinc-900">
-          S{portNum}
-        </span>
+        <div className="w-full flex justify-between items-center px-[1px]">
+          <span className="text-[6px] leading-none font-mono font-bold text-zinc-900">
+            S{portNum}
+          </span>
+          {logicCfg && <span className="w-1 h-1 rounded-full bg-cyan-600" />}
+        </div>
         {connectedCable && cableStyle ? (
           <div
             style={{ backgroundColor: cableStyle.stroke }}
@@ -143,7 +162,7 @@ export default function RealisticChassis({
 
   return (
     <div
-      draggable={mode !== 'cable'}
+      draggable={mode === 'rack'}
       onDragStart={(e) => onDragStart(e, item)}
       onDragEnd={onDragEnd}
       onClick={() => onSelect(item.instanceId)}
@@ -151,19 +170,17 @@ export default function RealisticChassis({
         isSelected ? 'ring-2 ring-inset ring-sky-400 z-10' : ''
       }`}
     >
-      {/* Régua Lateral de Us */}
       <div className="w-11 bg-zinc-900 border-r border-zinc-700 flex flex-col justify-between py-1.5 text-center text-[11px] font-mono text-zinc-400 shrink-0">
         {Array.from({ length: item.uSize }).map((_, idx) => (
           <span key={idx}>U{uTop - idx}</span>
         ))}
       </div>
 
-      {/* Orelha Esquerda de Fixação 19" com Parafusos */}
       <div className="w-4 bg-zinc-800 border-r border-zinc-950 flex flex-col justify-between items-center py-2 shrink-0">
         <span className="w-2 h-2 rounded-full bg-zinc-950 border border-zinc-500 flex items-center justify-center">
           <span className="w-1 h-[1px] bg-zinc-400 rotate-45" />
         </span>
-        {mode !== 'cable' && (
+        {mode === 'rack' && (
           <GripVertical size={12} className="text-zinc-400 cursor-grab hover:text-white" />
         )}
         <span className="w-2 h-2 rounded-full bg-zinc-950 border border-zinc-500 flex items-center justify-center">
@@ -171,21 +188,17 @@ export default function RealisticChassis({
         </span>
       </div>
 
-      {/* Corpo Metálico do Equipamento */}
       <div
         style={{ height: `${heightPx}px` }}
         className={`flex-1 bg-gradient-to-b ${styleObj.bg} border-y border-white/10 px-2.5 flex items-center justify-between gap-2 cursor-pointer relative overflow-hidden`}
       >
-        {/* Bloco Esquerdo: LEDs + Marca/Modelo + Mini LCD */}
         <div className="flex items-center gap-2.5 min-w-0">
-          {/* LEDs de Sistema */}
           <div className="flex flex-col gap-1 bg-black/30 px-1 py-1.5 rounded border border-black/20 shrink-0">
             <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shadow-[0_0_5px_#34d399]" title="PWR OK" />
             <span className="w-1.5 h-1.5 rounded-full bg-sky-400 animate-pulse" title="SYS ACT" />
             <span className="w-1.5 h-1.5 rounded-full bg-zinc-600" title="ALM OFF" />
           </div>
 
-          {/* Identificação Silk-Screen no Chassi */}
           <div className="min-w-0">
             <div className="flex items-center gap-1.5">
               <span className={`font-extrabold text-xs tracking-wide truncate ${styleObj.text}`}>
@@ -201,7 +214,6 @@ export default function RealisticChassis({
             </div>
           </div>
 
-          {/* Display LCD Touchscreen (Estilo MikroTik CCR / UniFi Pro) */}
           {item.hasLcd && (
             <div className="hidden xl:flex flex-col justify-center bg-sky-950 border-2 border-zinc-700 rounded px-2 py-0.5 w-28 h-9 shadow-inner shrink-0">
               <span className="text-[8px] font-mono text-sky-300 uppercase truncate">
@@ -214,7 +226,6 @@ export default function RealisticChassis({
             </div>
           )}
 
-          {/* Porta Console Azul (Estilo Cisco / MikroTik) */}
           {item.hasConsole && (
             <div
               title="Porta Console Serial RJ45"
@@ -226,10 +237,8 @@ export default function RealisticChassis({
           )}
         </div>
 
-        {/* Bloco Direito: Matriz de Portas RJ45 + Gaiolas SFP + Botão Remover */}
         <div className="flex items-center gap-2 shrink-0">
           {rj45Count === 0 && sfpCount === 0 ? (
-            /* Passa-cabos com escovas / fendas realistas */
             <div className="flex items-center gap-1.5 px-2 py-1 bg-black/50 rounded border border-zinc-700">
               {Array.from({ length: 8 }).map((_, i) => (
                 <div key={i} className="w-4 h-5 bg-zinc-950 border border-zinc-700 rounded-[2px]" />
@@ -279,7 +288,6 @@ export default function RealisticChassis({
         </div>
       </div>
 
-      {/* Orelha Direita de Fixação 19" com Parafusos */}
       <div className="w-4 bg-zinc-800 border-l border-zinc-950 flex flex-col justify-between items-center py-2 shrink-0">
         <span className="w-2 h-2 rounded-full bg-zinc-950 border border-zinc-500 flex items-center justify-center">
           <span className="w-1 h-[1px] bg-zinc-400 -rotate-45" />
